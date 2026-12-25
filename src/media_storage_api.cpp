@@ -265,21 +265,21 @@ ms_status_t write_decoded_file(decoder& decoder, const std::string& output_path,
                                        std::to_string(statistics.expected_chunks) + " chunks");
   }
 
-  if (decoder.is_encrypted()) {
-    if (!password || password_length == 0) {
-      return fail(MS_ERR_CRYPTO, "input is encrypted but no password was given");
-    }
-    scoped_key key;
-    key.derive(password_span(password, password_length), *decoder.file_id());
-    decoder.set_decrypt_key(key.get());
-  }
-
   bool written = false;
   try {
+    if (decoder.is_encrypted()) {
+      if (!password || password_length == 0) {
+        return fail(MS_ERR_CRYPTO, "input is encrypted but no password was given");
+      }
+      scoped_key key;
+      key.derive(password_span(password, password_length), *decoder.file_id());
+      decoder.set_decrypt_key(key.get());
+    }
+
     written = decoder.write_assembled_file(output_path, statistics.expected_chunks);
   } catch (...) {
     decoder.clear_decrypt_key();
-    return fail(MS_ERR_IO, describe_current_exception());
+    return fail(decoder.is_encrypted() ? MS_ERR_CRYPTO : MS_ERR_IO, describe_current_exception());
   }
 
   decoder.clear_decrypt_key();
