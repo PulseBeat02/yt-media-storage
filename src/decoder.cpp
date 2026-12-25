@@ -351,8 +351,12 @@ bool decoder::decrypt_chunks_to(const std::vector<std::size_t>& sizes,
 
 #pragma omp parallel for schedule(static)
   for (int i = 0; i < static_cast<int>(sizes.size()); ++i) {
-    decrypted[i].resize(sizes[i]);
-    if (!decrypt_chunk_to(static_cast<uint32_t>(i), decrypted[i])) {
+    try {
+      decrypted[i].resize(sizes[i]);
+      if (!decrypt_chunk_to(static_cast<uint32_t>(i), decrypted[i])) {
+        failed = true;
+      }
+    } catch (const std::exception&) {
       failed = true;
     }
   }

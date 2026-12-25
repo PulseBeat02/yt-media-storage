@@ -1059,3 +1059,37 @@ TEST(codec_test, should_report_a_failed_write_of_a_few_bytes) {
 
   EXPECT_FALSE(written);
 }
+
+TEST(codec_test, should_leave_the_manifest_hash_empty_when_it_is_skipped) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+
+  const auto [packets, manifest] =
+      encoder.encode_chunk(0, input_data, chunk_position::LAST, payload_encryption::PLAIN, sha256_computation::SKIP);
+
+  EXPECT_EQ(manifest.sha256, sha256_digest{});
+}
+
+TEST(codec_test, should_hash_the_chunk_in_the_manifest_by_default) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+
+  const auto [packets, manifest] = encoder.encode_chunk(0, input_data, chunk_position::LAST);
+
+  EXPECT_EQ(manifest.sha256, sha256(input_data));
+}
+
+TEST(codec_test, should_encode_identical_packets_whether_or_not_the_hash_is_skipped) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [computed_packets, computed_manifest] = encoder.encode_chunk(
+      0, input_data, chunk_position::LAST, payload_encryption::PLAIN, sha256_computation::COMPUTE);
+
+  const auto [skipped_packets, skipped_manifest] =
+      encoder.encode_chunk(0, input_data, chunk_position::LAST, payload_encryption::PLAIN, sha256_computation::SKIP);
+
+  ASSERT_EQ(skipped_packets.size(), computed_packets.size());
+  for (std::size_t i = 0; i < computed_packets.size(); ++i) {
+    EXPECT_EQ(skipped_packets[i].bytes, computed_packets[i].bytes);
+  }
+}

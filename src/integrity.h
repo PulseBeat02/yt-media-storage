@@ -34,6 +34,11 @@ enum class hash_algorithm_type {
   XXHASH32,
 };
 
+enum class sha256_computation {
+  COMPUTE,
+  SKIP,
+};
+
 struct sha256_digest {
   std::array<std::byte, SHA256_HASH_SIZE> bytes{};
 

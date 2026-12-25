@@ -155,7 +155,8 @@ struct encode_job {
     }
 
     const chunk_position position = position_of_chunk(chunk_index, reader.chunk_count());
-    return encoder.encode_chunk(static_cast<uint32_t>(chunk_index), data, position, encryption).first;
+    return encoder.encode_chunk(static_cast<uint32_t>(chunk_index), data, position, encryption, sha256_computation::SKIP)
+        .first;
   }
 
   template <typename FrameSink> [[nodiscard]] ms_status_t run(FrameSink& sink, encode_statistics& statistics) const {
