@@ -47,7 +47,7 @@ uint32_t compute_repair_count(const uint32_t source_symbol_count, const double o
 uint8_t build_flags(const uint32_t block_id, const uint32_t source_symbol_count, const chunk_position position,
                     const payload_encryption encryption, const hash_algorithm_type algorithm) {
   uint8_t flags = 0;
-  if (block_id > source_symbol_count) {
+  if (block_id >= source_symbol_count) {
     flags |= FLAG_REPAIR_SYMBOL;
   }
 
@@ -87,6 +87,12 @@ std::pair<std::vector<packet>, chunk_manifest_entry> encoder::encode_chunk(const
     throw std::runtime_error(message);
   }
 
+  if (chunk_index > MAXIMUM_CHUNK_INDEX) {
+    const std::string message = "Chunk index " + std::to_string(chunk_index) + " must not be above " +
+                                std::to_string(MAXIMUM_CHUNK_INDEX) + "!";
+    throw std::runtime_error(message);
+  }
+
   constexpr std::size_t minimum_size = SYMBOL_SIZE_BYTES * MINIMUM_SOURCE_SYMBOLS;
   std::vector<std::byte> padded_data;
   std::span<const std::byte> data_to_encode = chunk_data;
@@ -119,11 +125,11 @@ std::pair<std::vector<packet>, chunk_manifest_entry> encoder::encode_chunk(const
   reusable_codec.reset(codec);
 
   const uint32_t repair_count = compute_repair_count(source_symbol_count, REPAIR_OVERHEAD);
-  const uint32_t first_block_id = INCLUDE_SOURCE ? 1u : source_symbol_count + 1u;
-  const uint32_t last_block_id = source_symbol_count + repair_count;
+  const uint32_t first_block_id = INCLUDE_SOURCE ? 0u : source_symbol_count;
+  const uint32_t end_block_id = source_symbol_count + repair_count;
 
   std::vector<packet> packets;
-  packets.reserve(last_block_id - first_block_id + 1);
+  packets.reserve(end_block_id - first_block_id);
 
   packet_header header;
   header.file_id = file_id_;
@@ -133,7 +139,7 @@ std::pair<std::vector<packet>, chunk_manifest_entry> encoder::encode_chunk(const
   header.symbol_size = symbol_size;
   header.source_symbol_count = source_symbol_count;
 
-  for (uint32_t block_id = first_block_id; block_id <= last_block_id; ++block_id) {
+  for (uint32_t block_id = first_block_id; block_id < end_block_id; ++block_id) {
     packet& packet = packets.emplace_back();
     uint8_t* const payload_destination = reinterpret_cast<uint8_t*>(packet.bytes.data() + HEADER_SIZE_V2);
     uint32_t write_length = 0;

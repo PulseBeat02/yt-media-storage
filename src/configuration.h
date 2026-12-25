@@ -47,6 +47,9 @@ constexpr std::size_t CRYPTO_AEAD_TAG_BYTES = 16;
 constexpr std::size_t CHUNK_SIZE_PLAIN_MAXIMUM_ENCRYPTED =
     CHUNK_SIZE_BYTES - CRYPTO_PLAIN_SIZE_HEADER - CRYPTO_AEAD_TAG_BYTES;
 
+// the decoder rejects larger chunk indexes, which is 1 TiB of data at 1 MiB per chunk
+constexpr uint32_t MAXIMUM_CHUNK_INDEX = (1u << 20) - 1;
+
 enum packet_flag : uint8_t {
   FLAG_REPAIR_SYMBOL = 1 << 0,
   FLAG_LAST_CHUNK = 1 << 1,

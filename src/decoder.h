@@ -25,6 +25,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "configuration.h"
@@ -61,8 +62,16 @@ public:
     return chunk_index_;
   }
 
+  [[nodiscard]] uint32_t chunk_size() const {
+    return chunk_size_;
+  }
+
   [[nodiscard]] uint32_t source_symbol_count() const {
     return source_symbol_count_;
+  }
+
+  [[nodiscard]] uint16_t symbol_size() const {
+    return symbol_size_;
   }
 
   [[nodiscard]] uint32_t packets_received() const {
@@ -81,6 +90,7 @@ private:
   std::unique_ptr<void, codec_deleter> codec_;
   bool decoded_ = false;
   uint32_t packets_received_ = 0;
+  std::unordered_set<uint32_t> received_block_ids_;
   std::vector<std::byte> decoded_data_;
 };
 
@@ -150,6 +160,8 @@ private:
   std::size_t total_packets_ = 0;
   uint32_t maximum_chunk_index_ = 0;
   std::optional<uint32_t> last_chunk_index_;
+
+  [[nodiscard]] bool conflicts_with_active_chunk(const packet_header& header) const;
 
   [[nodiscard]] bool ready_to_assemble(uint32_t expected_chunks) const;
 

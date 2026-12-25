@@ -29,7 +29,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -656,6 +658,46 @@ decoder decode_encrypted_chunk(const std::vector<std::byte>& plain) {
   const std::vector<std::byte> cipher = encrypt_chunk(plain, make_key(KEY_FILL), fixtures::make_test_file_id(), 0);
   return decode_chunk(cipher, payload_encryption::ENCRYPTED);
 }
+
+packet forge_packet(const packet& source, const std::function<void(packet_header&)>& edit) {
+  const parsed_packet parsed = *parse_packet(fixtures::packet_span(source));
+  packet_header header = parsed.header;
+  edit(header);
+
+  packet forged = source;
+  const std::size_t payload_size = std::min<std::size_t>(header.symbol_size, SYMBOL_SIZE_BYTES);
+  const std::span<const std::byte> payload(forged.bytes.data() + HEADER_SIZE_V2, payload_size);
+  write_packet_header(std::span(forged.bytes.data(), HEADER_SIZE_V2), header, payload, header.hash_algorithm());
+  return forged;
+}
+
+struct forgery_outcome {
+  bool forged_accepted = false;
+  std::optional<std::vector<std::byte>> chunk_data;
+};
+
+// the forged copy of the last source packet would complete the chunk if the decoder took it
+forgery_outcome feed_forgery_before_the_last_source_symbol(const std::function<void(packet_header&)>& edit) {
+  const std::vector<std::byte> input = fixtures::make_counting_data(SMALL_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input);
+  const std::size_t last_source = manifest.source_symbol_count - 1;
+  decoder decoder;
+  for (std::size_t i = 0; i < last_source; ++i) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packets[i])));
+  }
+
+  const packet forged = forge_packet(packets[last_source], edit);
+  forgery_outcome outcome;
+  outcome.forged_accepted = decoder.add_packet(fixtures::packet_span(forged)).has_value();
+
+  for (std::size_t i = last_source; i < packets.size(); ++i) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packets[i])));
+  }
+
+  outcome.chunk_data = decoder.get_chunk_data(0);
+  return outcome;
+}
 }
 
 TEST(codec_test, should_refuse_a_chunk_decoder_for_fewer_than_two_symbols) {
@@ -851,4 +893,202 @@ TEST(codec_test, should_reject_a_chunk_larger_than_the_chunk_size) {
   const std::vector<std::byte> oversized = fixtures::make_counting_data(CHUNK_SIZE_BYTES + 1);
 
   EXPECT_THROW(static_cast<void>(encoder.encode_chunk(0, oversized, chunk_position::LAST)), std::runtime_error);
+}
+
+TEST(codec_test, should_reject_a_chunk_index_above_the_maximum) {
+  const encoder encoder(fixtures::make_test_file_id());
+  const std::vector<std::byte> data = fixtures::make_counting_data(SMALL_INPUT_SIZE);
+
+  EXPECT_THROW(static_cast<void>(encoder.encode_chunk(MAXIMUM_CHUNK_INDEX + 1, data, chunk_position::LAST)),
+               std::runtime_error);
+  EXPECT_NO_THROW(static_cast<void>(encoder.encode_chunk(MAXIMUM_CHUNK_INDEX, data, chunk_position::LAST)));
+}
+
+TEST(codec_test, should_ignore_a_packet_with_the_largest_chunk_index) {
+  const forgery_outcome outcome =
+      feed_forgery_before_the_last_source_symbol([](packet_header& header) { header.chunk_index = 0xFFFFFFFF; });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_a_packet_with_a_chunk_index_above_the_maximum) {
+  const forgery_outcome outcome = feed_forgery_before_the_last_source_symbol(
+      [](packet_header& header) { header.chunk_index = MAXIMUM_CHUNK_INDEX + 1; });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_a_packet_with_an_empty_chunk_size) {
+  const forgery_outcome outcome =
+      feed_forgery_before_the_last_source_symbol([](packet_header& header) { header.chunk_size = 0; });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_a_packet_with_a_chunk_size_above_a_chunk) {
+  const forgery_outcome outcome = feed_forgery_before_the_last_source_symbol(
+      [](packet_header& header) { header.chunk_size = static_cast<uint32_t>(CHUNK_SIZE_BYTES + 1); });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_a_packet_with_the_wrong_symbol_size) {
+  const forgery_outcome outcome = feed_forgery_before_the_last_source_symbol(
+      [](packet_header& header) { header.symbol_size = static_cast<uint16_t>(SYMBOL_SIZE_BYTES - 1); });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_a_packet_that_changes_the_chunk_size_of_its_chunk) {
+  const forgery_outcome outcome = feed_forgery_before_the_last_source_symbol(
+      [](packet_header& header) { header.chunk_size += static_cast<uint32_t>(SYMBOL_SIZE_BYTES); });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_a_packet_that_changes_the_source_symbol_count_of_its_chunk) {
+  const forgery_outcome outcome =
+      feed_forgery_before_the_last_source_symbol([](packet_header& header) { ++header.source_symbol_count; });
+
+  EXPECT_FALSE(outcome.forged_accepted);
+  EXPECT_EQ(outcome.chunk_data, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+}
+
+TEST(codec_test, should_ignore_packets_of_another_file) {
+  constexpr uint32_t other_chunk_index = 7;
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(SMALL_INPUT_SIZE);
+  std::vector<std::byte> other_data = input_data;
+  for (std::byte& value : other_data) {
+    value ^= INVERTED_BITS;
+  }
+
+  file_id_type other_file_id = fixtures::make_test_file_id();
+  other_file_id[0] ^= INVERTED_BITS;
+  const encoder first_encoder(fixtures::make_test_file_id());
+  const encoder other_encoder(other_file_id);
+  const auto [first_packets, first_manifest] = encode_test_data(first_encoder, input_data);
+  const auto [other_packets, other_manifest] =
+      encode_test_data(other_encoder, other_data, other_chunk_index, chunk_position::LAST);
+  const std::size_t last_source = first_manifest.source_symbol_count - 1;
+  decoder decoder;
+  for (std::size_t i = 0; i < last_source; ++i) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(first_packets[i])));
+  }
+
+  const std::optional<chunk_decode_result> foreign_same_chunk =
+      decoder.add_packet(fixtures::packet_span(forge_packet(other_packets[last_source], [](packet_header& header) {
+        header.chunk_index = 0;
+      })));
+  for (const packet& packet : other_packets) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packet)));
+  }
+
+  for (std::size_t i = last_source; i < first_packets.size(); ++i) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(first_packets[i])));
+  }
+
+  const bool foreign_accepted = foreign_same_chunk.has_value();
+  const std::size_t chunks_completed = decoder.chunks_completed();
+  const uint32_t maximum_chunk_index = decoder.maximum_chunk_index();
+  const std::optional<uint32_t> last_chunk_index = decoder.last_chunk_index();
+  const std::optional<std::vector<std::byte>> chunk_data = decoder.get_chunk_data(0);
+  const bool other_chunk_present = decoder.is_chunk_complete(other_chunk_index);
+  EXPECT_FALSE(foreign_accepted);
+  EXPECT_EQ(chunks_completed, 1u);
+  EXPECT_EQ(maximum_chunk_index, 0u);
+  EXPECT_FALSE(last_chunk_index.has_value());
+  EXPECT_EQ(chunk_data, input_data);
+  EXPECT_FALSE(other_chunk_present);
+}
+
+TEST(codec_test, should_decode_when_every_source_packet_arrives_twice) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(UNALIGNED_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+  decoder decoder;
+  for (std::size_t i = 0; i < manifest.source_symbol_count; ++i) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packets[i])));
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packets[i])));
+  }
+
+  const std::optional<std::vector<std::byte>> chunk_data = decoder.get_chunk_data(0);
+  EXPECT_EQ(chunk_data, input_data);
+}
+
+TEST(codec_test, should_refuse_a_repeated_block_id_in_a_chunk_decoder) {
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, fixtures::make_counting_data(SMALL_INPUT_SIZE));
+  const std::vector<parsed_packet> parsed = parse_all(packets);
+  chunk_decoder decoder = make_chunk_decoder(parsed[0]);
+
+  const bool first = decoder.add_packet(parsed[0].header.esi, parsed[0].payload);
+  const bool repeated = decoder.add_packet(parsed[0].header.esi, parsed[0].payload);
+
+  EXPECT_FALSE(first);
+  EXPECT_FALSE(repeated);
+}
+
+TEST(codec_test, should_send_the_source_symbols_first_without_the_repair_flag) {
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, fixtures::make_counting_data(UNALIGNED_INPUT_SIZE));
+  const std::vector<parsed_packet> parsed = parse_all(packets);
+  const uint32_t source_symbol_count = manifest.source_symbol_count;
+  const std::size_t repair_count =
+      static_cast<std::size_t>(std::ceil(static_cast<double>(source_symbol_count) * REPAIR_OVERHEAD));
+
+  ASSERT_EQ(parsed.size(), source_symbol_count + repair_count);
+  for (std::size_t i = 0; i < parsed.size(); ++i) {
+    const bool repair = (parsed[i].header.flags & FLAG_REPAIR_SYMBOL) != 0;
+    EXPECT_EQ(parsed[i].header.esi, i);
+    EXPECT_EQ(repair, i >= source_symbol_count);
+  }
+}
+
+TEST(codec_test, should_decode_from_the_source_packets_alone_in_order) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(UNALIGNED_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+  decoder decoder;
+  for (std::size_t i = 0; i < manifest.source_symbol_count; ++i) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packets[i])));
+  }
+
+  const std::optional<std::vector<std::byte>> chunk_data = decoder.get_chunk_data(0);
+  EXPECT_EQ(chunk_data, input_data);
+}
+
+TEST(codec_test, should_decode_from_the_source_packets_alone_in_any_order) {
+  constexpr uint32_t seed = 12345;
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(UNALIGNED_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+  std::vector<packet> source_packets(packets.begin(), packets.begin() + manifest.source_symbol_count);
+  std::mt19937 generator(seed);
+  std::shuffle(source_packets.begin(), source_packets.end(), generator);
+  decoder decoder;
+  for (const packet& packet : source_packets) {
+    static_cast<void>(decoder.add_packet(fixtures::packet_span(packet)));
+  }
+
+  const std::optional<std::vector<std::byte>> chunk_data = decoder.get_chunk_data(0);
+  EXPECT_EQ(chunk_data, input_data);
+}
+
+TEST(codec_test, should_report_a_failed_write_of_a_few_buffered_bytes) {
+  if (!std::filesystem::exists(fixtures::FULL_DEVICE)) {
+    GTEST_SKIP() << fixtures::NO_FULL_DEVICE_MESSAGE;
+  }
+
+  constexpr std::size_t few_bytes = 3;
+  const decoder decoder = decode_chunk(fixtures::make_counting_data(few_bytes), payload_encryption::PLAIN);
+
+  const bool written = decoder.write_assembled_file(fixtures::FULL_DEVICE, 1);
+
+  EXPECT_FALSE(written);
 }
