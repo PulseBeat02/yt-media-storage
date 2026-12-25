@@ -35,43 +35,6 @@ jobs:
             msvc_arch: ''
             build_gui: 'ON'
             qt_source: 'vcpkg'
-          - name: linux-arm64
-            os: ubuntu-22.04-arm
-            triplet: arm64-linux
-            msvc_arch: ''
-            build_gui: 'ON'
-            qt_source: 'system'
-          - name: windows-x64
-            os: windows-2022
-            triplet: x64-windows-static
-            msvc_arch: x64
-            build_gui: 'ON'
-            qt_source: 'vcpkg'
-          - name: windows-x86
-            os: windows-2022
-            triplet: x86-windows-static
-            msvc_arch: x86
-            build_gui: 'ON'
-            qt_source: 'vcpkg'
-          - name: windows-arm64
-            os: windows-11-arm
-            triplet: arm64-windows-static
-            msvc_arch: arm64
-            build_gui: 'ON'
-            qt_source: 'vcpkg'
-          - name: macos-x64
-            os: macos-15-intel
-            triplet: x64-osx
-            msvc_arch: ''
-            build_gui: 'ON'
-            qt_source: 'vcpkg'
-          - name: macos-arm64
-            os: macos-15
-            triplet: arm64-osx
-            msvc_arch: ''
-            build_gui: 'ON'
-            qt_source: 'vcpkg'
-
     steps:
       - uses: actions/checkout@v6
         with:
@@ -178,6 +141,18 @@ jobs:
             -DMEDIA_STORAGE_NATIVE_ARCH=OFF \
             -DBUILD_GUI=${{ matrix.build_gui }} \
             -DBUILD_TESTS=OFF
+
+      - name: Show the vcpkg failure
+        if: failure() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          emit() {
+            [ -s "$1" ] || return 0
+            t=$(tail -c 3500 "$1"); t=${t//'%'/%25}; t=${t//$'\r'/}; t=${t//$'\n'/%0A}
+            echo "::error title=${1##*/}::$t"
+          }
+          emit build/vcpkg-manifest-install.log
+          ls -t "$HOME"/vcpkg/buildtrees/*/*-err.log "$HOME"/vcpkg/buildtrees/*/*-out.log 2>/dev/null | head -6 | while read -r f; do emit "$f"; done
 
       - name: Build
         shell: bash
