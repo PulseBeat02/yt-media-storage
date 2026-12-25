@@ -25,6 +25,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "configuration.h"
@@ -69,6 +70,14 @@ public:
     return packets_received_;
   }
 
+  [[nodiscard]] uint32_t chunk_size() const {
+    return chunk_size_;
+  }
+
+  [[nodiscard]] uint16_t symbol_size() const {
+    return symbol_size_;
+  }
+
 private:
   struct codec_deleter {
     void operator()(void* codec) const;
@@ -81,6 +90,7 @@ private:
   std::unique_ptr<void, codec_deleter> codec_;
   bool decoded_ = false;
   uint32_t packets_received_ = 0;
+  std::unordered_set<uint32_t> fed_symbol_ids_;
   std::vector<std::byte> decoded_data_;
 };
 

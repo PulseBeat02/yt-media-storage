@@ -332,6 +332,10 @@ ms_status_t encode_file(const char* input_path_c_string, const payload_encryptio
       return fail(MS_ERR_IO, "failed to memory-map input file: " + input_path);
     }
 
+    if (reader.chunk_count() > MAXIMUM_CHUNK_COUNT) {
+      return fail(MS_ERR_ENCODE_FAILED, "input needs more than " + std::to_string(MAXIMUM_CHUNK_COUNT) + " chunks");
+    }
+
     const encoder encoder(generate_file_id(), to_internal_hash(hash_algorithm));
     scoped_key key;
     if (encrypted) {

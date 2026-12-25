@@ -28,6 +28,23 @@
 
 namespace {
 constexpr const char* DATA_NOT_DECODED_MESSAGE = "Chunk data is not decoded yet!";
+
+// the block count limits of Wirehair (CAT_WIREHAIR_MIN_N and CAT_WIREHAIR_MAX_N)
+constexpr uint64_t MINIMUM_BLOCK_COUNT = 2;
+constexpr uint64_t MAXIMUM_BLOCK_COUNT = 64000;
+
+bool has_valid_dimensions(const packet_header& header) {
+  if (header.chunk_index >= MAXIMUM_CHUNK_COUNT) {
+    return false;
+  }
+
+  if (header.chunk_size == 0 || header.chunk_size > CHUNK_SIZE_BYTES || header.symbol_size == 0) {
+    return false;
+  }
+
+  const uint64_t block_count = (uint64_t{header.chunk_size} + header.symbol_size - 1) / header.symbol_size;
+  return block_count >= MINIMUM_BLOCK_COUNT && block_count <= MAXIMUM_BLOCK_COUNT;
+}
 }
 
 void chunk_decoder::codec_deleter::operator()(void* codec) const {
@@ -55,6 +72,10 @@ bool chunk_decoder::add_packet(const uint32_t esi, const std::span<const std::by
   if (!codec_) {
     const std::string message = "Codec must not be null!";
     throw std::runtime_error(message);
+  }
+
+  if (!fed_symbol_ids_.insert(esi).second) {
+    return false;
   }
 
   ++packets_received_;
@@ -114,6 +135,21 @@ std::optional<chunk_decode_result> decoder::add_verified_packet(const parsed_pac
   ++total_packets_;
 
   const packet_header& header = packet.header;
+  if (!has_valid_dimensions(header)) {
+    return std::nullopt;
+  }
+
+  if (file_id_ && header.file_id != *file_id_) {
+    return std::nullopt;
+  }
+
+  if (header.chunk_index < active_decoders_.size()) {
+    const std::optional<chunk_decoder>& existing = active_decoders_[header.chunk_index];
+    if (existing && (existing->chunk_size() != header.chunk_size || existing->symbol_size() != header.symbol_size)) {
+      return std::nullopt;
+    }
+  }
+
   if (!file_id_) {
     file_id_ = header.file_id;
     encrypted_ = (header.flags & FLAG_ENCRYPTED) != 0;
@@ -129,7 +165,7 @@ std::optional<chunk_decode_result> decoder::add_verified_packet(const parsed_pac
   }
 
   if (header.chunk_index >= active_decoders_.size()) {
-    active_decoders_.resize(header.chunk_index + 1);
+    active_decoders_.resize(std::size_t{header.chunk_index} + 1);
   }
 
   std::optional<chunk_decoder>& slot = active_decoders_[header.chunk_index];
@@ -152,7 +188,7 @@ std::optional<chunk_decode_result> decoder::add_verified_packet(const parsed_pac
   result.success = true;
 
   if (header.chunk_index >= completed_chunks_.size()) {
-    completed_chunks_.resize(header.chunk_index + 1);
+    completed_chunks_.resize(std::size_t{header.chunk_index} + 1);
   }
 
   completed_chunks_[header.chunk_index] = result.data;
@@ -304,7 +340,8 @@ bool decoder::write_assembled_file(const std::string& output_path, const uint32_
     }
   }
 
-  return true;
+  out.close();
+  return !out.fail();
 }
 
 bool decoder::decrypt_chunks_to(const std::vector<std::size_t>& sizes,
