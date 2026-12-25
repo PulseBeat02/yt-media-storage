@@ -344,6 +344,11 @@ bool decoder::decrypt_chunks_to(const std::vector<std::size_t>& sizes,
   decrypted.resize(sizes.size());
   std::atomic<bool> failed{false};
 
+  // serial, so an allocation failure is thrown here and not out of the parallel region
+  for (std::size_t i = 0; i < sizes.size(); ++i) {
+    decrypted[i].reserve(sizes[i]);
+  }
+
 #pragma omp parallel for schedule(static)
   for (int i = 0; i < static_cast<int>(sizes.size()); ++i) {
     decrypted[i].resize(sizes[i]);

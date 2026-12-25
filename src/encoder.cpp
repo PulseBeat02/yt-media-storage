@@ -124,6 +124,9 @@ std::pair<std::vector<packet>, chunk_manifest_entry> encoder::encode_chunk(const
 
   reusable_codec.reset(codec);
 
+  static_assert(INCLUDE_SOURCE || REPAIR_OVERHEAD > 1.0,
+                "Without source symbols the repair symbols must outnumber them!");
+
   const uint32_t repair_count = compute_repair_count(source_symbol_count, REPAIR_OVERHEAD);
   const uint32_t first_block_id = INCLUDE_SOURCE ? 0u : source_symbol_count;
   const uint32_t end_block_id = source_symbol_count + repair_count;

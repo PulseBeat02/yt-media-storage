@@ -273,7 +273,14 @@ ms_status_t write_decoded_file(decoder& decoder, const std::string& output_path,
     decoder.set_decrypt_key(key.get());
   }
 
-  const bool written = decoder.write_assembled_file(output_path, statistics.expected_chunks);
+  bool written = false;
+  try {
+    written = decoder.write_assembled_file(output_path, statistics.expected_chunks);
+  } catch (...) {
+    decoder.clear_decrypt_key();
+    return fail(MS_ERR_IO, describe_current_exception());
+  }
+
   decoder.clear_decrypt_key();
 
   if (!written) {

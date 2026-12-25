@@ -18,6 +18,7 @@
 
 #include "fixtures.h"
 #include "integrity.h"
+#include "libs/CRC.h"
 #define XXH_INLINE_ALL
 #include "libs/xxhash.h"
 
@@ -38,6 +39,11 @@ constexpr std::size_t CHECKSUM_OFFSET = 2;
 constexpr std::size_t NO_CHECKSUM_FIELD = 0;
 
 constexpr XXH32_hash_t XXHASH_SEED = 0;
+
+constexpr crcpp_uint16 CRC_WIDTH_BITS = 32;
+constexpr crcpp_size FIRST_PART_BITS = 16;
+constexpr crcpp_size SECOND_PART_BITS = 12;
+constexpr std::size_t FIRST_PART_BYTES = FIRST_PART_BITS / 8;
 
 std::vector<std::byte> bytes_from_string(const std::string& text) {
   std::vector<std::byte> result;
@@ -265,4 +271,26 @@ TEST(integrity_test, should_reject_a_crc_field_that_ends_past_the_header) {
   const bool verified = verify_packet_crc32(header, payload, crc_offset);
 
   EXPECT_FALSE(verified);
+}
+
+TEST(integrity_test, should_chain_a_multi_part_crc_over_bits_with_parameters) {
+  const std::vector<std::byte> data = bytes_from_string(PAYLOAD);
+  const CRC::Parameters<crcpp_uint32, CRC_WIDTH_BITS>& parameters = CRC::CRC_32_MPEG2();
+
+  const crcpp_uint32 first = CRC::CalculateBits(data.data(), FIRST_PART_BITS, parameters);
+  const crcpp_uint32 chained = CRC::CalculateBits(data.data() + FIRST_PART_BYTES, SECOND_PART_BITS, parameters, first);
+
+  const crcpp_uint32 expected = CRC::CalculateBits(data.data(), FIRST_PART_BITS + SECOND_PART_BITS, parameters);
+  EXPECT_EQ(chained, expected);
+}
+
+TEST(integrity_test, should_chain_a_multi_part_crc_over_bits_with_a_lookup_table) {
+  const std::vector<std::byte> data = bytes_from_string(PAYLOAD);
+  const CRC::Table<crcpp_uint32, CRC_WIDTH_BITS> table = CRC::CRC_32_MPEG2().MakeTable();
+
+  const crcpp_uint32 first = CRC::CalculateBits(data.data(), FIRST_PART_BITS, table);
+  const crcpp_uint32 chained = CRC::CalculateBits(data.data() + FIRST_PART_BYTES, SECOND_PART_BITS, table, first);
+
+  const crcpp_uint32 expected = CRC::CalculateBits(data.data(), FIRST_PART_BITS + SECOND_PART_BITS, table);
+  EXPECT_EQ(chained, expected);
 }
