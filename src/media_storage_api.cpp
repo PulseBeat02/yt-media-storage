@@ -155,7 +155,8 @@ struct encode_job {
     }
 
     const chunk_position position = position_of_chunk(chunk_index, reader.chunk_count());
-    return encoder.encode_chunk(static_cast<uint32_t>(chunk_index), data, position, encryption).first;
+    return encoder.encode_chunk(static_cast<uint32_t>(chunk_index), data, position, encryption, sha256_computation::SKIP)
+        .first;
   }
 
   template <typename FrameSink> [[nodiscard]] ms_status_t run(FrameSink& sink, encode_statistics& statistics) const {
@@ -337,6 +338,10 @@ ms_status_t encode_file(const char* input_path_c_string, const payload_encryptio
                                    encrypted ? CHUNK_SIZE_PLAIN_MAXIMUM_ENCRYPTED : AUTOMATIC_CHUNK_SIZE);
     if (reader.file_size() > 0 && !reader.is_mapped()) {
       return fail(MS_ERR_IO, "failed to memory-map input file: " + input_path);
+    }
+
+    if (reader.chunk_count() > MAXIMUM_CHUNK_COUNT) {
+      return fail(MS_ERR_ENCODE_FAILED, "input needs more than " + std::to_string(MAXIMUM_CHUNK_COUNT) + " chunks");
     }
 
     const encoder encoder(generate_file_id(), to_internal_hash(hash_algorithm));

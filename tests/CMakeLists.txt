@@ -53,8 +53,29 @@ if (WIN32)
     )
 endif ()
 
+add_executable(media_storage_allocation_tests
+        allocation_failure_test.cpp
+)
+
+target_link_libraries(media_storage_allocation_tests PRIVATE
+        media_storage_core
+        media_storage_lib
+        GTest::gtest
+        GTest::gtest_main
+)
+
+if (WIN32)
+    add_custom_command(TARGET media_storage_allocation_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:media_storage_allocation_tests>
+            $<TARGET_FILE_DIR:media_storage_allocation_tests>
+            COMMAND_EXPAND_LISTS
+    )
+endif ()
+
 include(GoogleTest)
 gtest_discover_tests(media_storage_tests DISCOVERY_TIMEOUT 60)
+gtest_discover_tests(media_storage_allocation_tests DISCOVERY_TIMEOUT 60)
 
 if (BUILD_GUI)
     add_executable(media_storage_gui_tests

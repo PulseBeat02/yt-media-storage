@@ -94,11 +94,6 @@ private:
   std::vector<std::byte> decoded_data_;
 };
 
-enum class sha256_computation {
-  COMPUTE,
-  SKIP,
-};
-
 class decoder {
 public:
   using file_id_type = ::file_id_type;

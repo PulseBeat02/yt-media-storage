@@ -58,7 +58,8 @@ public:
 
   [[nodiscard]] std::pair<std::vector<packet>, chunk_manifest_entry>
   encode_chunk(uint32_t chunk_index, std::span<const std::byte> chunk_data, chunk_position position,
-               payload_encryption encryption = payload_encryption::PLAIN) const;
+               payload_encryption encryption = payload_encryption::PLAIN,
+               sha256_computation computation = sha256_computation::COMPUTE) const;
 
   [[nodiscard]] const file_id_type& file_id() const {
     return file_id_;

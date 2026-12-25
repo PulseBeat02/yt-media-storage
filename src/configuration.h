@@ -39,6 +39,9 @@ constexpr double COEFFICIENT_STRENGTH = 500.0;
 
 // fixed by the video format
 
+// the decoder ignores packets of a higher chunk, so the encoder refuses files that need more chunks (1 TiB at 1 MiB)
+constexpr std::size_t MAXIMUM_CHUNK_COUNT = 1ull << 20;
+
 // the decoder assumes a codec that preserves Y-plane bytes exactly
 inline constexpr const char* VIDEO_CODEC = "ffv1";
 

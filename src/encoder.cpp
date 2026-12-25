@@ -78,7 +78,8 @@ encoder::encoder(const file_id_type file_id, const hash_algorithm_type hash_algo
 std::pair<std::vector<packet>, chunk_manifest_entry> encoder::encode_chunk(const uint32_t chunk_index,
                                                                            const std::span<const std::byte> chunk_data,
                                                                            const chunk_position position,
-                                                                           const payload_encryption encryption) const {
+                                                                           const payload_encryption encryption,
+                                                                           const sha256_computation computation) const {
   ensure_wirehair_initialized();
 
   if (chunk_data.size() > CHUNK_SIZE_BYTES) {
@@ -112,7 +113,9 @@ std::pair<std::vector<packet>, chunk_manifest_entry> encoder::encode_chunk(const
   manifest.original_size = static_cast<uint32_t>(chunk_data.size());
   manifest.symbol_size = symbol_size;
   manifest.source_symbol_count = source_symbol_count;
-  manifest.sha256 = sha256(chunk_data);
+  if (computation == sha256_computation::COMPUTE) {
+    manifest.sha256 = sha256(chunk_data);
+  }
 
   static thread_local wirehair_codec_pointer reusable_codec;
   const WirehairCodec codec = wirehair_encoder_create(

@@ -40,10 +40,32 @@ constexpr std::size_t NO_CHECKSUM_FIELD = 0;
 
 constexpr XXH32_hash_t XXHASH_SEED = 0;
 
+constexpr std::size_t BITS_PER_BYTE = 8;
+
 constexpr crcpp_uint16 CRC_WIDTH_BITS = 32;
 constexpr crcpp_size FIRST_PART_BITS = 16;
 constexpr crcpp_size SECOND_PART_BITS = 12;
-constexpr std::size_t FIRST_PART_BYTES = FIRST_PART_BITS / 8;
+constexpr std::size_t FIRST_PART_BYTES = FIRST_PART_BITS / BITS_PER_BYTE;
+
+constexpr std::size_t MULTI_PART_DATA_BYTES = 40;
+constexpr std::size_t MULTI_PART_FIRST_PART_BYTES = 16;
+constexpr std::size_t MULTI_PART_TRAILING_BITS = 3;
+constexpr std::size_t MULTI_PART_WHOLE_BYTES_BITS = MULTI_PART_DATA_BYTES * BITS_PER_BYTE;
+constexpr std::size_t MULTI_PART_TRAILING_BITS_TOTAL =
+    (MULTI_PART_DATA_BYTES - 1) * BITS_PER_BYTE + MULTI_PART_TRAILING_BITS;
+
+template <typename CRCType, typename SourceType>
+void expect_two_part_crc_to_match_one_call(const SourceType& source, const std::size_t total_bits) {
+  const std::vector<std::byte> data = fixtures::make_counting_data(MULTI_PART_DATA_BYTES);
+  const std::size_t first_part_bits = MULTI_PART_FIRST_PART_BYTES * BITS_PER_BYTE;
+  const std::byte* const second_part = data.data() + MULTI_PART_FIRST_PART_BYTES;
+
+  const CRCType whole = CRC::CalculateBits(data.data(), total_bits, source);
+  const CRCType first = CRC::CalculateBits(data.data(), first_part_bits, source);
+  const CRCType appended = CRC::CalculateBits(second_part, total_bits - first_part_bits, source, first);
+
+  EXPECT_EQ(appended, whole);
+}
 
 std::vector<std::byte> bytes_from_string(const std::string& text) {
   std::vector<std::byte> result;
@@ -293,4 +315,44 @@ TEST(integrity_test, should_chain_a_multi_part_crc_over_bits_with_a_lookup_table
 
   const crcpp_uint32 expected = CRC::CalculateBits(data.data(), FIRST_PART_BITS + SECOND_PART_BITS, table);
   EXPECT_EQ(chained, expected);
+}
+
+TEST(integrity_test, should_append_whole_bytes_to_a_reflected_crc_by_parameters) {
+  expect_two_part_crc_to_match_one_call<uint32_t>(CRC::CRC_32(), MULTI_PART_WHOLE_BYTES_BITS);
+}
+
+TEST(integrity_test, should_append_trailing_bits_to_a_reflected_crc_by_parameters) {
+  expect_two_part_crc_to_match_one_call<uint32_t>(CRC::CRC_32(), MULTI_PART_TRAILING_BITS_TOTAL);
+}
+
+TEST(integrity_test, should_append_whole_bytes_to_a_non_reflected_crc_by_parameters) {
+  expect_two_part_crc_to_match_one_call<uint32_t>(CRC::CRC_32_MPEG2(), MULTI_PART_WHOLE_BYTES_BITS);
+}
+
+TEST(integrity_test, should_append_trailing_bits_to_a_non_reflected_crc_by_parameters) {
+  expect_two_part_crc_to_match_one_call<uint32_t>(CRC::CRC_32_MPEG2(), MULTI_PART_TRAILING_BITS_TOTAL);
+}
+
+TEST(integrity_test, should_append_whole_bytes_to_a_reflected_crc_by_table) {
+  const CRC::Table<uint32_t, 32> table = CRC::CRC_32().MakeTable();
+
+  expect_two_part_crc_to_match_one_call<uint32_t>(table, MULTI_PART_WHOLE_BYTES_BITS);
+}
+
+TEST(integrity_test, should_append_trailing_bits_to_a_reflected_crc_by_table) {
+  const CRC::Table<uint32_t, 32> table = CRC::CRC_32().MakeTable();
+
+  expect_two_part_crc_to_match_one_call<uint32_t>(table, MULTI_PART_TRAILING_BITS_TOTAL);
+}
+
+TEST(integrity_test, should_append_whole_bytes_to_a_non_reflected_crc_by_table) {
+  const CRC::Table<uint32_t, 32> table = CRC::CRC_32_MPEG2().MakeTable();
+
+  expect_two_part_crc_to_match_one_call<uint32_t>(table, MULTI_PART_WHOLE_BYTES_BITS);
+}
+
+TEST(integrity_test, should_append_trailing_bits_to_a_non_reflected_crc_by_table) {
+  const CRC::Table<uint32_t, 32> table = CRC::CRC_32_MPEG2().MakeTable();
+
+  expect_two_part_crc_to_match_one_call<uint32_t>(table, MULTI_PART_TRAILING_BITS_TOTAL);
 }

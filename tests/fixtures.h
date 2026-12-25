@@ -157,6 +157,17 @@ inline std::span<const std::byte> packet_span(const packet& packet) {
   return {packet.bytes.data(), packet.bytes.size()};
 }
 
+inline packet edit_packet_header(const packet& source, const std::function<void(packet_header&)>& edit) {
+  packet edited = source;
+  packet_header header = parse_packet(packet_span(source))->header;
+  edit(header);
+
+  const std::span<std::byte> bytes(edited.bytes);
+  write_packet_header(bytes.first(HEADER_SIZE_V2), header, bytes.subspan(HEADER_SIZE_V2, header.symbol_size),
+                      header.hash_algorithm());
+  return edited;
+}
+
 inline void write_video(const std::string& path, const std::vector<packet>& packets) {
   video_encoder encoder(path);
   encoder.encode_packets(packets);

@@ -1092,3 +1092,254 @@ TEST(codec_test, should_report_a_failed_write_of_a_few_buffered_bytes) {
 
   EXPECT_FALSE(written);
 }
+
+namespace {
+constexpr std::size_t DECODE_INPUT_SIZE = SYMBOL_SIZE_BYTES * 16;
+constexpr std::size_t FEW_BYTES = 4;
+constexpr std::size_t MID_CHUNK_PACKET_COUNT = 3;
+
+constexpr uint32_t HIGHEST_CHUNK_INDEX = 0xFFFFFFFF;
+constexpr uint16_t SMALLER_SYMBOL_SIZE = 128;
+
+bool is_repair_packet(const packet& packet) {
+  return (static_cast<uint8_t>(packet.bytes[FLAGS_OFFSET]) & FLAG_REPAIR_SYMBOL) != 0;
+}
+
+std::vector<packet> make_packets_with_invalid_headers(const packet& genuine) {
+  const std::vector<std::function<void(packet_header&)>> edits = {
+      [](packet_header& header) { header.chunk_index = HIGHEST_CHUNK_INDEX; },
+      [](packet_header& header) { header.chunk_index = static_cast<uint32_t>(MAXIMUM_CHUNK_COUNT); },
+      [](packet_header& header) { header.chunk_size = 0; },
+      [](packet_header& header) { header.chunk_size = static_cast<uint32_t>(CHUNK_SIZE_BYTES + 1); },
+      [](packet_header& header) { header.chunk_size = 1; },
+      [](packet_header& header) { header.symbol_size = 0; },
+  };
+
+  std::vector<packet> edited;
+  for (const std::function<void(packet_header&)>& edit : edits) {
+    edited.push_back(fixtures::edit_packet_header(genuine, edit));
+  }
+
+  return edited;
+}
+
+void expect_every_packet_ignored(decoder& decoder, const std::vector<packet>& packets) {
+  for (const packet& packet : packets) {
+    std::optional<chunk_decode_result> result;
+    EXPECT_NO_THROW(result = decoder.add_packet(fixtures::packet_span(packet)));
+
+    const bool result_present = result.has_value();
+    EXPECT_FALSE(result_present);
+  }
+}
+}
+
+TEST(codec_test, should_decode_a_chunk_from_its_source_packets_alone) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(UNALIGNED_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+
+  decoder decoder;
+  for (const packet& packet : packets) {
+    if (!is_repair_packet(packet)) {
+      (void)decoder.add_packet(fixtures::packet_span(packet));
+    }
+  }
+
+  const std::optional<std::vector<std::byte>> recovered = decoder.get_chunk_data(0);
+  const bool recovered_present = recovered.has_value();
+  ASSERT_TRUE(recovered_present);
+  EXPECT_EQ(*recovered, input_data);
+}
+
+TEST(codec_test, should_decode_a_chunk_when_every_packet_arrives_twice) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+
+  decoder decoder;
+  for (const packet& packet : packets) {
+    EXPECT_NO_THROW((void)decoder.add_packet(fixtures::packet_span(packet)));
+    EXPECT_NO_THROW((void)decoder.add_packet(fixtures::packet_span(packet)));
+  }
+
+  const std::optional<std::vector<std::byte>> recovered = decoder.get_chunk_data(0);
+  const bool recovered_present = recovered.has_value();
+  ASSERT_TRUE(recovered_present);
+  EXPECT_EQ(*recovered, input_data);
+}
+
+TEST(codec_test, should_ignore_a_repeated_symbol_in_a_chunk_decoder) {
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, fixtures::make_counting_data(DECODE_INPUT_SIZE));
+  const std::vector<parsed_packet> parsed = parse_all(packets);
+  chunk_decoder decoder = make_chunk_decoder(parsed[0]);
+
+  const bool first = decoder.add_packet(parsed[0].header.esi, parsed[0].payload);
+  const bool repeated = decoder.add_packet(parsed[0].header.esi, parsed[0].payload);
+
+  const uint32_t packets_received = decoder.packets_received();
+  EXPECT_FALSE(first);
+  EXPECT_FALSE(repeated);
+  EXPECT_EQ(packets_received, 1u);
+}
+
+TEST(codec_test, should_ignore_first_packets_with_invalid_headers) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+  decoder decoder;
+
+  expect_every_packet_ignored(decoder, make_packets_with_invalid_headers(packets[0]));
+
+  const bool file_id_present = decoder.file_id().has_value();
+  const uint32_t maximum_chunk_index = decoder.maximum_chunk_index();
+  EXPECT_FALSE(file_id_present);
+  EXPECT_EQ(maximum_chunk_index, 0u);
+
+  const bool decoded = feed_all_packets_to_decoder(decoder, packets);
+  EXPECT_TRUE(decoded);
+  EXPECT_EQ(decoder.get_chunk_data(0), input_data);
+}
+
+TEST(codec_test, should_ignore_mid_chunk_packets_with_invalid_headers) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+  decoder decoder;
+  for (std::size_t i = 0; i < MID_CHUNK_PACKET_COUNT; ++i) {
+    (void)decoder.add_packet(fixtures::packet_span(packets[i]));
+  }
+
+  expect_every_packet_ignored(decoder, make_packets_with_invalid_headers(packets[MID_CHUNK_PACKET_COUNT]));
+
+  const uint32_t maximum_chunk_index = decoder.maximum_chunk_index();
+  EXPECT_EQ(maximum_chunk_index, 0u);
+
+  for (std::size_t i = MID_CHUNK_PACKET_COUNT; i < packets.size(); ++i) {
+    (void)decoder.add_packet(fixtures::packet_span(packets[i]));
+  }
+
+  EXPECT_EQ(decoder.get_chunk_data(0), input_data);
+}
+
+TEST(codec_test, should_ignore_a_packet_whose_sizes_differ_from_its_chunk) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, input_data);
+  decoder decoder;
+  for (std::size_t i = 0; i < MID_CHUNK_PACKET_COUNT; ++i) {
+    (void)decoder.add_packet(fixtures::packet_span(packets[i]));
+  }
+
+  const packet different_chunk_size = fixtures::edit_packet_header(
+      packets[MID_CHUNK_PACKET_COUNT],
+      [](packet_header& header) { header.chunk_size += static_cast<uint32_t>(SYMBOL_SIZE_BYTES); });
+  const packet different_symbol_size = fixtures::edit_packet_header(
+      packets[MID_CHUNK_PACKET_COUNT], [](packet_header& header) { header.symbol_size = SMALLER_SYMBOL_SIZE; });
+  expect_every_packet_ignored(decoder, {different_chunk_size, different_symbol_size});
+
+  for (std::size_t i = MID_CHUNK_PACKET_COUNT; i < packets.size(); ++i) {
+    (void)decoder.add_packet(fixtures::packet_span(packets[i]));
+  }
+
+  EXPECT_EQ(decoder.get_chunk_data(0), input_data);
+}
+
+TEST(codec_test, should_ignore_every_packet_of_another_file_that_reuses_the_chunk_index) {
+  file_id_type other_file_id = fixtures::make_test_file_id();
+  other_file_id[0] ^= INVERTED_BITS;
+  const std::vector<std::byte> first_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const std::vector<std::byte> second_data = fixtures::make_pattern(DECODE_INPUT_SIZE);
+  const encoder first_encoder(fixtures::make_test_file_id());
+  const encoder second_encoder(other_file_id);
+  const auto [first_packets, first_manifest] = encode_test_data(first_encoder, first_data, 0, chunk_position::LAST);
+  const auto [second_packets, second_manifest] = encode_test_data(second_encoder, second_data, 0, chunk_position::LAST);
+  decoder decoder;
+  (void)decoder.add_packet(fixtures::packet_span(first_packets[0]));
+
+  expect_every_packet_ignored(decoder, second_packets);
+
+  const std::size_t chunks_completed = decoder.chunks_completed();
+  EXPECT_EQ(chunks_completed, 0u);
+
+  for (std::size_t i = 1; i < first_packets.size(); ++i) {
+    (void)decoder.add_packet(fixtures::packet_span(first_packets[i]));
+    (void)decoder.add_packet(fixtures::packet_span(second_packets[i]));
+  }
+
+  EXPECT_EQ(decoder.get_chunk_data(0), first_data);
+  EXPECT_EQ(decoder.file_id(), fixtures::make_test_file_id());
+}
+
+TEST(codec_test, should_report_a_failed_write_of_a_few_bytes) {
+  if (!std::filesystem::exists(fixtures::FULL_DEVICE)) {
+    GTEST_SKIP() << fixtures::NO_FULL_DEVICE_MESSAGE;
+  }
+
+  const decoder decoder = decode_chunk(fixtures::make_counting_data(FEW_BYTES), payload_encryption::PLAIN);
+
+  const bool written = decoder.write_assembled_file(fixtures::FULL_DEVICE, 1);
+
+  EXPECT_FALSE(written);
+}
+
+TEST(codec_test, should_leave_the_manifest_hash_empty_when_it_is_skipped) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+
+  const auto [packets, manifest] =
+      encoder.encode_chunk(0, input_data, chunk_position::LAST, payload_encryption::PLAIN, sha256_computation::SKIP);
+
+  EXPECT_EQ(manifest.sha256, sha256_digest{});
+}
+
+TEST(codec_test, should_hash_the_chunk_in_the_manifest_by_default) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+
+  const auto [packets, manifest] = encoder.encode_chunk(0, input_data, chunk_position::LAST);
+
+  EXPECT_EQ(manifest.sha256, sha256(input_data));
+}
+
+TEST(codec_test, should_encode_identical_packets_whether_or_not_the_hash_is_skipped) {
+  const std::vector<std::byte> input_data = fixtures::make_counting_data(DECODE_INPUT_SIZE);
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [computed_packets, computed_manifest] = encoder.encode_chunk(
+      0, input_data, chunk_position::LAST, payload_encryption::PLAIN, sha256_computation::COMPUTE);
+
+  const auto [skipped_packets, skipped_manifest] =
+      encoder.encode_chunk(0, input_data, chunk_position::LAST, payload_encryption::PLAIN, sha256_computation::SKIP);
+
+  ASSERT_EQ(skipped_packets.size(), computed_packets.size());
+  for (std::size_t i = 0; i < computed_packets.size(); ++i) {
+    EXPECT_EQ(skipped_packets[i].bytes, computed_packets[i].bytes);
+  }
+}
+
+TEST(codec_test, should_ignore_a_first_packet_of_a_single_block_chunk) {
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, fixtures::make_counting_data(DECODE_INPUT_SIZE));
+  const packet single_block = fixtures::edit_packet_header(
+      packets[0], [](packet_header& header) { header.chunk_size = static_cast<uint32_t>(SYMBOL_SIZE_BYTES); });
+  decoder decoder;
+
+  expect_every_packet_ignored(decoder, {single_block});
+
+  const bool file_id_present = decoder.file_id().has_value();
+  EXPECT_FALSE(file_id_present);
+}
+
+TEST(codec_test, should_accept_a_first_packet_of_a_two_block_chunk) {
+  const encoder encoder(fixtures::make_test_file_id());
+  const auto [packets, manifest] = encode_test_data(encoder, fixtures::make_counting_data(DECODE_INPUT_SIZE));
+  const packet two_blocks = fixtures::edit_packet_header(
+      packets[0], [](packet_header& header) { header.chunk_size = static_cast<uint32_t>(SYMBOL_SIZE_BYTES + 1); });
+  decoder decoder;
+
+  expect_every_packet_ignored(decoder, {two_blocks});
+
+  const bool file_id_present = decoder.file_id().has_value();
+  EXPECT_TRUE(file_id_present);
+}

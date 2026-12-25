@@ -29,11 +29,20 @@
 namespace {
 constexpr const char* DATA_NOT_DECODED_MESSAGE = "Chunk data is not decoded yet!";
 
+// the block count limits of Wirehair (CAT_WIREHAIR_MIN_N and CAT_WIREHAIR_MAX_N)
+constexpr uint64_t MINIMUM_BLOCK_COUNT = 2;
+constexpr uint64_t MAXIMUM_BLOCK_COUNT = 64000;
+
 // an encrypted chunk is at most CHUNK_SIZE_BYTES too: the plain maximum leaves room for the size header and the tag
 bool has_acceptable_shape(const parsed_packet& packet) {
   const packet_header& header = packet.header;
-  return header.chunk_index <= MAXIMUM_CHUNK_INDEX && header.chunk_size != 0 && header.chunk_size <= CHUNK_SIZE_BYTES &&
-         header.symbol_size == SYMBOL_SIZE_BYTES && packet.payload.size() == SYMBOL_SIZE_BYTES;
+  if (header.chunk_index > MAXIMUM_CHUNK_INDEX || header.chunk_size == 0 || header.chunk_size > CHUNK_SIZE_BYTES ||
+      header.symbol_size != SYMBOL_SIZE_BYTES || packet.payload.size() != SYMBOL_SIZE_BYTES) {
+    return false;
+  }
+
+  const uint64_t block_count = (uint64_t{header.chunk_size} + header.symbol_size - 1) / header.symbol_size;
+  return block_count >= MINIMUM_BLOCK_COUNT && block_count <= MAXIMUM_BLOCK_COUNT;
 }
 }
 
@@ -66,11 +75,11 @@ bool chunk_decoder::add_packet(const uint32_t esi, const std::span<const std::by
     throw std::runtime_error(message);
   }
 
-  ++packets_received_;
-
   if (!received_block_ids_.insert(esi).second) {
     return false;
   }
+
+  ++packets_received_;
 
   const WirehairCodec codec = static_cast<WirehairCodec>(codec_.get());
   const WirehairResult result = wirehair_decode(codec, esi, payload.data(), static_cast<uint32_t>(payload.size()));
@@ -351,8 +360,12 @@ bool decoder::decrypt_chunks_to(const std::vector<std::size_t>& sizes,
 
 #pragma omp parallel for schedule(static)
   for (int i = 0; i < static_cast<int>(sizes.size()); ++i) {
-    decrypted[i].resize(sizes[i]);
-    if (!decrypt_chunk_to(static_cast<uint32_t>(i), decrypted[i])) {
+    try {
+      decrypted[i].resize(sizes[i]);
+      if (!decrypt_chunk_to(static_cast<uint32_t>(i), decrypted[i])) {
+        failed = true;
+      }
+    } catch (const std::exception&) {
       failed = true;
     }
   }
